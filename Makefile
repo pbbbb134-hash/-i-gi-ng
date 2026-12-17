@@ -11,7 +11,7 @@ CFLAGS := $(COMMON_FLAGS) -std=gnu11
 OBJCXXFLAGS := $(COMMON_FLAGS) -std=c++17 -fobjc-arc
 LDFLAGS := -arch $(ARCH) -isysroot $(SDK) -miphoneos-version-min=$(MIN_IOS) \
            -dynamiclib \
-           -install_name @rpath/$(TARGET) \
+           -install_name @executable_path/Frameworks/$(TARGET) \
            -framework Foundation \
            -framework UIKit \
            -framework CoreGraphics \

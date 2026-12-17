@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <dlfcn.h>
 #include <pthread.h>
 
 // Lưu format của tối đa 8 AudioUnit để tránh gọi AudioUnitGetProperty trên mỗi callback
@@ -169,9 +170,15 @@ void AudioHook_Install(void) {
 
     memset(gUnitFormats, 0, sizeof(gUnitFormats));
 
+    // Lấy sẵn địa chỉ hàm gốc từ AudioToolbox để tránh NULL/PAC issue trên iOS mới
+    orig_AudioUnitRender = (OSStatus (*)(AudioUnit, AudioUnitRenderActionFlags *, const AudioTimeStamp *, UInt32, UInt32, AudioBufferList *))dlsym(RTLD_DEFAULT, "AudioUnitRender");
+    orig_AudioUnitSetProperty = (OSStatus (*)(AudioUnit, AudioUnitPropertyID, AudioUnitScope, AudioUnitElement, const void *, UInt32))dlsym(RTLD_DEFAULT, "AudioUnitSetProperty");
+
+    if (!orig_AudioUnitRender || !orig_AudioUnitSetProperty) return;
+
     struct rebinding rebindings[2] = {
-        { "AudioUnitRender", (void *)hooked_AudioUnitRender, (void **)&orig_AudioUnitRender },
-        { "AudioUnitSetProperty", (void *)hooked_AudioUnitSetProperty, (void **)&orig_AudioUnitSetProperty }
+        { "AudioUnitRender", (void *)hooked_AudioUnitRender, NULL },
+        { "AudioUnitSetProperty", (void *)hooked_AudioUnitSetProperty, NULL }
     };
     rebind_symbols(rebindings, 2);
 }
