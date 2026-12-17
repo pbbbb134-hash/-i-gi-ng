@@ -2,54 +2,8 @@
 #include "VoiceUI.h"
 #include "VoiceDSP.h"
 
-// ViewController trong suốt giúp bong bóng tự xoay đúng theo màn hình ngang/dọc của game
-@interface VoiceBubbleRootVC : UIViewController
-@end
-
-@implementation VoiceBubbleRootVC
-- (BOOL)shouldAutorotate { return YES; }
-- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskAll; }
-- (BOOL)prefersStatusBarHidden { return YES; }
-@end
-
-// UIWindow pass-through: chỉ nhận cảm ứng khi chạm đúng vào bong bóng, thanh nhanh hoặc bảng chỉnh
-@interface VoiceBubbleWindow : UIWindow
-@property (nonatomic, weak) UIView *bubbleView;
-@property (nonatomic, weak) UIView *quickBarView;
-@property (nonatomic, weak) UIView *panelBackdropView;
-@end
-
-@implementation VoiceBubbleWindow
-
-- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
-    UIView *hit = [super hitTest:point withEvent:event];
-    if (!hit) return nil;
-
-    // Nếu bảng chỉnh chi tiết đang mở thì nhận toàn bộ chạm trong backdrop
-    if (self.panelBackdropView && !self.panelBackdropView.hidden) {
-        if (hit == self.panelBackdropView || [hit isDescendantOfView:self.panelBackdropView]) {
-            return hit;
-        }
-    }
-    // Chạm đúng vào bong bóng
-    if (self.bubbleView && !self.bubbleView.hidden &&
-        (hit == self.bubbleView || [hit isDescendantOfView:self.bubbleView])) {
-        return hit;
-    }
-    // Chạm đúng vào thanh chọn giọng nhanh
-    if (self.quickBarView && !self.quickBarView.hidden &&
-        (hit == self.quickBarView || [hit isDescendantOfView:self.quickBarView])) {
-        return hit;
-    }
-    // Còn lại cho xuyên chạm 100% xuống game/app
-    return nil;
-}
-
-@end
-
 @interface VoiceChangerOverlay : NSObject
 
-@property (nonatomic, strong) VoiceBubbleWindow *overlayWindow;
 @property (nonatomic, strong) UIButton *floatingButton;
 @property (nonatomic, strong) UILabel *bubbleTagLabel;
 
@@ -72,10 +26,13 @@
 
 @property (nonatomic, strong) NSTimer *statusTimer;
 @property (nonatomic, strong) NSTimer *dimTimer;
+@property (nonatomic, strong) NSTimer *keepAliveTimer;
 @property (nonatomic, assign) uint64_t lastCallbackCount;
-@property (nonatomic, assign) BOOL tripleTapInstalled;
+@property (nonatomic, assign) BOOL userHidBubble;
+@property (nonatomic, weak) UIWindow *gestureWindow;
 
 + (instancetype)shared;
+- (void)startKeepAlive;
 - (void)attachIfNeeded;
 
 @end
@@ -91,95 +48,112 @@
     return instance;
 }
 
-- (UIWindowScene *)activeWindowScene API_AVAILABLE(ios(13.0)) {
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if (scene.activationState == UISceneActivationStateForegroundActive &&
-            [scene isKindOfClass:[UIWindowScene class]]) {
-            return (UIWindowScene *)scene;
-        }
-    }
-    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
-        if ([scene isKindOfClass:[UIWindowScene class]]) {
-            return (UIWindowScene *)scene;
-        }
-    }
-    return nil;
-}
-
-- (UIWindow *)hostKeyWindow {
+- (UIWindow *)activeKeyWindow {
     if (@available(iOS 13.0, *)) {
-        UIWindowScene *ws = [self activeWindowScene];
-        for (UIWindow *w in ws.windows) {
-            if (w != self.overlayWindow && w.isKeyWindow && !w.hidden) return w;
-        }
-        for (UIWindow *w in ws.windows) {
-            if (w != self.overlayWindow && !w.hidden) return w;
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if ([scene isKindOfClass:[UIWindowScene class]]) {
+                UIWindowScene *ws = (UIWindowScene *)scene;
+                for (UIWindow *w in ws.windows) {
+                    if (w.isKeyWindow && !w.hidden && w.bounds.size.width > 0) return w;
+                }
+                for (UIWindow *w in ws.windows) {
+                    if (!w.hidden && w.bounds.size.width > 0) return w;
+                }
+            }
         }
     }
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    UIWindow *win = [UIApplication sharedApplication].keyWindow;
+    if (win && !win.hidden && win.bounds.size.width > 0) return win;
     for (UIWindow *w in [UIApplication sharedApplication].windows) {
-        if (w != self.overlayWindow && !w.hidden) return w;
+        if (!w.hidden && w.bounds.size.width > 0) return w;
     }
 #pragma clang diagnostic pop
     return nil;
 }
 
-- (void)attachIfNeeded {
+- (void)startKeepAlive {
     dispatch_async(dispatch_get_main_queue(), ^{
-        if (!self.overlayWindow) {
-            VoiceBubbleWindow *win = nil;
-            if (@available(iOS 13.0, *)) {
-                UIWindowScene *ws = [self activeWindowScene];
-                if (ws) {
-                    win = [[VoiceBubbleWindow alloc] initWithWindowScene:ws];
-                }
-            }
-            if (!win) {
-                win = [[VoiceBubbleWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-            }
-            win.windowLevel = UIWindowLevelAlert + 50;
-            win.backgroundColor = [UIColor clearColor];
-            win.rootViewController = [[VoiceBubbleRootVC alloc] init];
-            win.rootViewController.view.backgroundColor = [UIColor clearColor];
-            win.hidden = NO;
-            self.overlayWindow = win;
-
-            [self buildFloatingBubbleInView:win.rootViewController.view];
-        } else {
-            self.overlayWindow.hidden = NO;
+        [self attachIfNeeded];
+        if (!self.keepAliveTimer) {
+            self.keepAliveTimer = [NSTimer scheduledTimerWithTimeInterval:2.0
+                                                                   target:self
+                                                                 selector:@selector(attachIfNeeded)
+                                                                 userInfo:nil
+                                                                  repeats:YES];
         }
-
-        // Gắn cử chỉ chạm 3 ngón tay lên window chính của app để hiện lại bong bóng nếu đã ẩn
-        if (!self.tripleTapInstalled) {
-            UIWindow *host = [self hostKeyWindow];
-            if (host) {
-                UITapGestureRecognizer *tripleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleThreeFingerTap:)];
-                tripleTap.numberOfTouchesRequired = 3;
-                tripleTap.numberOfTapsRequired = 1;
-                tripleTap.cancelsTouchesInView = NO;
-                [host addGestureRecognizer:tripleTap];
-                self.tripleTapInstalled = YES;
-            }
-        }
-
-        [self refreshBubbleAppearance];
     });
 }
 
-- (void)buildFloatingBubbleInView:(UIView *)root {
+- (void)attachIfNeeded {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        UIWindow *window = [self activeKeyWindow];
+        if (!window) return;
+
+        if (!self.floatingButton) {
+            [self buildFloatingBubbleInWindow:window];
+        } else if (self.floatingButton.superview != window) {
+            [window addSubview:self.floatingButton];
+        }
+
+        // Luôn kẹp bong bóng trong khung màn hình (tránh bị bay ra ngoài khi game xoay dọc -> ngang)
+        [self clampBubbleInsideWindow:window];
+
+        if (!self.userHidBubble) {
+            self.floatingButton.hidden = NO;
+            [window bringSubviewToFront:self.floatingButton];
+        }
+        if (self.quickBar && self.quickBar.superview == window) {
+            [window bringSubviewToFront:self.quickBar];
+        }
+        if (self.panelBackdrop && self.panelBackdrop.superview == window) {
+            self.panelBackdrop.frame = window.bounds;
+            [window bringSubviewToFront:self.panelBackdrop];
+        }
+
+        if (self.gestureWindow != window) {
+            UITapGestureRecognizer *tripleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleThreeFingerTap:)];
+            tripleTap.numberOfTouchesRequired = 3;
+            tripleTap.numberOfTapsRequired = 1;
+            tripleTap.cancelsTouchesInView = NO;
+            [window addGestureRecognizer:tripleTap];
+            self.gestureWindow = window;
+        }
+    });
+}
+
+- (void)clampBubbleInsideWindow:(UIWindow *)window {
+    if (!self.floatingButton || !window) return;
+    CGFloat w = window.bounds.size.width;
+    CGFloat h = window.bounds.size.height;
+    if (w < 50.0 || h < 50.0) return;
+
+    CGFloat halfW = self.floatingButton.bounds.size.width * 0.5;
+    CGFloat halfH = self.floatingButton.bounds.size.height * 0.5;
+    CGPoint c = self.floatingButton.center;
+    CGFloat nx = MAX(halfW + 10.0, MIN(w - halfW - 10.0, c.x));
+    CGFloat ny = MAX(halfH + 20.0, MIN(h - halfH - 20.0, c.y));
+    if (fabs(nx - c.x) > 1.0 || fabs(ny - c.y) > 1.0) {
+        self.floatingButton.center = CGPointMake(nx, ny);
+    }
+}
+
+- (void)buildFloatingBubbleInWindow:(UIWindow *)window {
     CGFloat size = 48.0;
-    CGFloat startX = MAX(12.0, root.bounds.size.width - size - 12.0);
-    CGFloat startY = MAX(60.0, root.bounds.size.height * 0.28);
+    // Đặt góc trên bên trái để dễ thấy ngay cả trên màn hình ngang
+    CGFloat startX = 18.0;
+    CGFloat startY = MIN(90.0, window.bounds.size.height * 0.25);
 
     UIButton *btn = [UIButton buttonWithType:UIButtonTypeCustom];
     btn.frame = CGRectMake(startX, startY, size, size);
     btn.layer.cornerRadius = size * 0.5;
     btn.layer.borderWidth = 2.0;
     btn.layer.shadowColor = [UIColor blackColor].CGColor;
-    btn.layer.shadowOpacity = 0.45;
+    btn.layer.shadowOpacity = 0.5;
     btn.layer.shadowRadius = 6.0;
     btn.layer.shadowOffset = CGSizeMake(0, 2);
+    btn.layer.zPosition = 9999;
 
     UILabel *iconLbl = [[UILabel alloc] initWithFrame:CGRectMake(0, 4, size, 24)];
     iconLbl.text = @"🎤";
@@ -206,11 +180,9 @@
     lp.minimumPressDuration = 0.45;
     [btn addGestureRecognizer:lp];
 
-    [root addSubview:btn];
+    [window addSubview:btn];
     self.floatingButton = btn;
-    self.overlayWindow.bubbleView = btn;
-
-    [self scheduleDimBubble];
+    [self refreshBubbleAppearance];
 }
 
 - (NSString *)shortTagForCurrentPreset {
@@ -232,11 +204,11 @@
     BOOL enabled = VoiceDSP_IsEnabled();
     self.bubbleTagLabel.text = [self shortTagForCurrentPreset];
     if (enabled) {
-        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.92 green:0.24 blue:0.56 alpha:0.94];
+        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.92 green:0.24 blue:0.56 alpha:0.95];
         self.floatingButton.layer.borderColor = [UIColor colorWithRed:1.0 green:0.75 blue:0.88 alpha:1.0].CGColor;
     } else {
-        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.13 green:0.14 blue:0.19 alpha:0.86];
-        self.floatingButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.35].CGColor;
+        self.floatingButton.backgroundColor = [UIColor colorWithRed:0.13 green:0.14 blue:0.19 alpha:0.88];
+        self.floatingButton.layer.borderColor = [UIColor colorWithWhite:1.0 alpha:0.45].CGColor;
     }
     self.floatingButton.alpha = 0.96;
     [self refreshQuickBarSelection];
@@ -246,7 +218,7 @@
 - (void)scheduleDimBubble {
     [self.dimTimer invalidate];
     if (self.quickBarExpanded || self.panelBackdrop) return;
-    self.dimTimer = [NSTimer scheduledTimerWithTimeInterval:3.2
+    self.dimTimer = [NSTimer scheduledTimerWithTimeInterval:3.5
                                                      target:self
                                                    selector:@selector(dimBubble)
                                                    userInfo:nil
@@ -256,7 +228,7 @@
 - (void)dimBubble {
     if (self.quickBarExpanded || self.panelBackdrop) return;
     [UIView animateWithDuration:0.35 animations:^{
-        self.floatingButton.alpha = VoiceDSP_IsEnabled() ? 0.65 : 0.45;
+        self.floatingButton.alpha = VoiceDSP_IsEnabled() ? 0.72 : 0.55;
     }];
 }
 
@@ -302,8 +274,10 @@
 }
 
 - (void)handleThreeFingerTap:(UITapGestureRecognizer *)tap {
+    self.userHidBubble = NO;
     if (self.floatingButton) {
         self.floatingButton.hidden = NO;
+        [self.floatingButton.superview bringSubviewToFront:self.floatingButton];
         [self refreshBubbleAppearance];
     }
 }
@@ -323,7 +297,7 @@
 }
 
 - (void)showQuickBar {
-    UIView *root = self.overlayWindow.rootViewController.view;
+    UIWindow *root = [self activeKeyWindow];
     if (!root || !self.floatingButton) return;
 
     [self.dimTimer invalidate];
@@ -334,9 +308,8 @@
         self.quickBar = nil;
     }
 
-    // Các nút trên thanh chọn nhanh: Tắt, Dịu, Ngọt, Loli, Chị, Anime, Cute, ⚙
     struct QuickItem {
-        NSInteger tag; // >= 0: VoicePreset, -1: mở bảng tinh chỉnh
+        NSInteger tag;
         const char *label;
     };
     const struct QuickItem items[] = {
@@ -388,10 +361,11 @@
     barY = MAX(16.0, MIN(root.bounds.size.height - barH - 16.0, barY));
 
     UIView *bar = [[UIView alloc] initWithFrame:CGRectMake(barX, barY, barW, barH)];
-    bar.backgroundColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.16 alpha:0.94];
+    bar.backgroundColor = [UIColor colorWithRed:0.10 green:0.11 blue:0.16 alpha:0.95];
     bar.layer.cornerRadius = barH * 0.5;
     bar.layer.borderWidth = 1.2;
-    bar.layer.borderColor = [UIColor colorWithRed:0.95 green:0.40 blue:0.68 alpha:0.55].CGColor;
+    bar.layer.borderColor = [UIColor colorWithRed:0.95 green:0.40 blue:0.68 alpha:0.60].CGColor;
+    bar.layer.zPosition = 9999;
     bar.clipsToBounds = YES;
     bar.alpha = 0.0;
     bar.transform = CGAffineTransformMakeScale(0.92, 0.92);
@@ -401,8 +375,8 @@
     [bar addSubview:scroll];
 
     [root addSubview:bar];
+    [root bringSubviewToFront:bar];
     self.quickBar = bar;
-    self.overlayWindow.quickBarView = bar;
     self.quickBarExpanded = YES;
 
     [self refreshQuickBarSelection];
@@ -420,7 +394,6 @@
     }
     UIView *bar = self.quickBar;
     self.quickBar = nil;
-    self.overlayWindow.quickBarView = nil;
     self.quickBarExpanded = NO;
 
     [UIView animateWithDuration:0.14 animations:^{
@@ -464,7 +437,7 @@
 #pragma mark - Bảng tinh chỉnh chi tiết
 
 - (void)openPanel {
-    UIView *root = self.overlayWindow.rootViewController.view;
+    UIWindow *root = [self activeKeyWindow];
     if (!root) return;
 
     [self.dimTimer invalidate];
@@ -478,13 +451,14 @@
     UIView *backdrop = [[UIView alloc] initWithFrame:root.bounds];
     backdrop.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
     backdrop.backgroundColor = [UIColor colorWithWhite:0.0 alpha:0.48];
+    backdrop.layer.zPosition = 10000;
 
     UITapGestureRecognizer *bgTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(handleBackdropTap:)];
     bgTap.cancelsTouchesInView = NO;
     [backdrop addGestureRecognizer:bgTap];
 
     CGFloat cardW = MIN(340.0, root.bounds.size.width - 28.0);
-    CGFloat cardH = MIN(455.0, root.bounds.size.height - 32.0);
+    CGFloat cardH = MIN(455.0, root.bounds.size.height - 28.0);
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(
         (root.bounds.size.width - cardW) * 0.5,
         (root.bounds.size.height - cardH) * 0.5,
@@ -501,10 +475,10 @@
 
     [backdrop addSubview:card];
     [root addSubview:backdrop];
+    [root bringSubviewToFront:backdrop];
 
     self.panelBackdrop = backdrop;
     self.panelCard = card;
-    self.overlayWindow.panelBackdropView = backdrop;
 
     [self populateCard:card];
     [self syncUIWithDSP];
@@ -524,11 +498,11 @@
     [self.panelBackdrop removeFromSuperview];
     self.panelBackdrop = nil;
     self.panelCard = nil;
-    self.overlayWindow.panelBackdropView = nil;
     [self refreshBubbleAppearance];
 }
 
 - (void)hideFloatingButton {
+    self.userHidBubble = YES;
     [self closePanel];
     [self hideQuickBar];
     if (self.floatingButton) {
@@ -786,14 +760,20 @@
 @end
 
 void VoiceUI_Install(void) {
+    // Tự động gắn bong bóng sau 2 giây (phòng trường hợp notification đã chạy trước lúc dylib load)
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [[VoiceChangerOverlay shared] startKeepAlive];
+    });
+
     [[NSNotificationCenter defaultCenter]
         addObserverForName:UIApplicationDidBecomeActiveNotification
                     object:nil
                      queue:[NSOperationQueue mainQueue]
                 usingBlock:^(NSNotification * _Nonnull note) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{
-            [[VoiceChangerOverlay shared] attachIfNeeded];
+            [[VoiceChangerOverlay shared] startKeepAlive];
         });
     }];
 }
