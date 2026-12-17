@@ -17,13 +17,6 @@
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) NSMutableArray<UIButton *> *presetButtons;
 
-@property (nonatomic, strong) UISlider *pitchSlider;
-@property (nonatomic, strong) UILabel *pitchValueLabel;
-@property (nonatomic, strong) UISlider *brightSlider;
-@property (nonatomic, strong) UILabel *brightValueLabel;
-@property (nonatomic, strong) UISlider *lowCutSlider;
-@property (nonatomic, strong) UILabel *lowCutValueLabel;
-
 @property (nonatomic, strong) NSTimer *statusTimer;
 @property (nonatomic, strong) NSTimer *dimTimer;
 @property (nonatomic, strong) NSTimer *keepAliveTimer;
@@ -457,8 +450,9 @@
     bgTap.cancelsTouchesInView = NO;
     [backdrop addGestureRecognizer:bgTap];
 
-    CGFloat cardW = MIN(340.0, root.bounds.size.width - 28.0);
-    CGFloat cardH = MIN(455.0, root.bounds.size.height - 28.0);
+    // Bảng nằm ngang gọn gàng (3 cột x 2 hàng, không cần cuộn)
+    CGFloat cardW = MIN(470.0, root.bounds.size.width - 28.0);
+    CGFloat cardH = MIN(248.0, root.bounds.size.height - 24.0);
     UIView *card = [[UIView alloc] initWithFrame:CGRectMake(
         (root.bounds.size.width - cardW) * 0.5,
         (root.bounds.size.height - cardH) * 0.5,
@@ -548,33 +542,34 @@
     [header addSubview:closeBtn];
 
     UIScrollView *scroll = [[UIScrollView alloc] initWithFrame:CGRectMake(0, 54, w, card.bounds.size.height - 54)];
-    scroll.showsVerticalScrollIndicator = YES;
+    scroll.showsVerticalScrollIndicator = NO;
     [card addSubview:scroll];
 
-    CGFloat y = 12.0;
+    CGFloat y = 10.0;
 
-    UILabel *sec1 = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, w - pad * 2, 18)];
+    UILabel *sec1 = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, w - pad * 2, 16)];
     sec1.text = @"CHỌN KIỂU GIỌNG NỮ";
     sec1.textColor = [UIColor colorWithRed:0.98 green:0.58 blue:0.78 alpha:1.0];
-    sec1.font = [UIFont boldSystemFontOfSize:11.5];
+    sec1.font = [UIFont boldSystemFontOfSize:11.0];
     [scroll addSubview:sec1];
-    y += 24.0;
+    y += 22.0;
 
+    // Lưới ngang 3 cột x 2 hàng
     self.presetButtons = [NSMutableArray array];
     CGFloat gap = 8.0;
-    CGFloat btnW = (w - pad * 2 - gap) * 0.5;
-    CGFloat btnH = 44.0;
+    int cols = 3;
+    CGFloat btnW = (w - pad * 2 - gap * (cols - 1)) / cols;
+    CGFloat btnH = 50.0;
 
     VoicePreset displayOrder[] = {
-        VoicePresetGentle, VoicePresetSweet,
-        VoicePresetLoli,   VoicePresetMature,
-        VoicePresetAnime,  VoicePresetCute
+        VoicePresetGentle, VoicePresetSweet, VoicePresetLoli,
+        VoicePresetMature, VoicePresetAnime, VoicePresetCute
     };
     for (int i = 0; i < 6; i++) {
         VoicePreset p = displayOrder[i];
         const VoicePresetInfo *info = VoiceDSP_GetPresetInfo((size_t)p);
-        int col = i % 2;
-        int row = i / 2;
+        int col = i % cols;
+        int row = i / cols;
         CGRect f = CGRectMake(pad + col * (btnW + gap), y + row * (btnH + gap), btnW, btnH);
 
         UIButton *pBtn = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -585,18 +580,21 @@
         pBtn.titleLabel.numberOfLines = 2;
         pBtn.titleLabel.textAlignment = NSTextAlignmentCenter;
 
+        NSString *nameStr = [NSString stringWithUTF8String:info->name];
+        NSString *subStr = [NSString stringWithUTF8String:info->subtitle];
+
         NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] init];
         [attr appendAttributedString:[[NSAttributedString alloc]
-            initWithString:[NSString stringWithFormat:@"%s\n", info->name]
+            initWithString:[nameStr stringByAppendingString:@"\n"]
                 attributes:@{
                     NSFontAttributeName: [UIFont boldSystemFontOfSize:12.5],
                     NSForegroundColorAttributeName: [UIColor whiteColor]
                 }]];
         [attr appendAttributedString:[[NSAttributedString alloc]
-            initWithString:[NSString stringWithUTF8String:info->subtitle]
+            initWithString:subStr
                 attributes:@{
                     NSFontAttributeName: [UIFont systemFontOfSize:10.0],
-                    NSForegroundColorAttributeName: [UIColor colorWithWhite:0.78 alpha:1.0]
+                    NSForegroundColorAttributeName: [UIColor colorWithWhite:0.80 alpha:1.0]
                 }]];
         [pBtn setAttributedTitle:attr forState:UIControlStateNormal];
         [pBtn addTarget:self action:@selector(selectPreset:) forControlEvents:UIControlEventTouchUpInside];
@@ -604,23 +602,10 @@
         [scroll addSubview:pBtn];
         [self.presetButtons addObject:pBtn];
     }
-    y += 3 * (btnH + gap) + 8.0;
-
-    UILabel *sec2 = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, w - pad * 2, 18)];
-    sec2.text = @"TINH CHỈNH CHI TIẾT (HỢP GIỌNG RIÊNG)";
-    sec2.textColor = [UIColor colorWithRed:0.98 green:0.58 blue:0.78 alpha:1.0];
-    sec2.font = [UIFont boldSystemFontOfSize:11.5];
-    [scroll addSubview:sec2];
-    y += 22.0;
-
-    y = [self addSliderRowTo:scroll y:y width:w pad:pad title:@"Cao độ (Pitch)"   min:-4.0f  max:12.0f  action:@selector(pitchChanged:)  outSlider:&_pitchSlider  outLabel:&_pitchValueLabel];
-    y = [self addSliderRowTo:scroll y:y width:w pad:pad title:@"Độ trong / Sáng"  min:0.0f   max:6.0f   action:@selector(brightChanged:) outSlider:&_brightSlider outLabel:&_brightValueLabel];
-    y = [self addSliderRowTo:scroll y:y width:w pad:pad title:@"Lọc giọng trầm"   min:80.0f  max:320.0f action:@selector(lowCutChanged:) outSlider:&_lowCutSlider outLabel:&_lowCutValueLabel];
-
-    y += 6.0;
+    y += 2 * (btnH + gap) + 4.0;
 
     UIButton *hideBtn = [UIButton buttonWithType:UIButtonTypeSystem];
-    hideBtn.frame = CGRectMake(pad, y, w - pad * 2, 34);
+    hideBtn.frame = CGRectMake(pad, y, w - pad * 2, 32);
     hideBtn.backgroundColor = [UIColor colorWithWhite:1.0 alpha:0.08];
     hideBtn.layer.cornerRadius = 9.0;
     [hideBtn setTitle:@"Ẩn bong bóng 🎤 (Chạm 3 ngón tay để hiện lại)" forState:UIControlStateNormal];
@@ -628,44 +613,9 @@
     hideBtn.titleLabel.font = [UIFont systemFontOfSize:11.5];
     [hideBtn addTarget:self action:@selector(hideFloatingButton) forControlEvents:UIControlEventTouchUpInside];
     [scroll addSubview:hideBtn];
-    y += 46.0;
+    y += 42.0;
 
     scroll.contentSize = CGSizeMake(w, y);
-}
-
-- (CGFloat)addSliderRowTo:(UIScrollView *)parent
-                        y:(CGFloat)y
-                    width:(CGFloat)w
-                      pad:(CGFloat)pad
-                    title:(NSString *)title
-                      min:(float)minVal
-                      max:(float)maxVal
-                   action:(SEL)action
-                outSlider:(UISlider * __strong *)outSlider
-                 outLabel:(UILabel * __strong *)outLabel {
-    UILabel *lbl = [[UILabel alloc] initWithFrame:CGRectMake(pad, y, w - pad * 2 - 75, 18)];
-    lbl.text = title;
-    lbl.textColor = [UIColor whiteColor];
-    lbl.font = [UIFont systemFontOfSize:12.5];
-    [parent addSubview:lbl];
-
-    UILabel *valLbl = [[UILabel alloc] initWithFrame:CGRectMake(w - pad - 75, y, 75, 18)];
-    valLbl.textAlignment = NSTextAlignmentRight;
-    valLbl.textColor = [UIColor colorWithRed:1.0 green:0.72 blue:0.86 alpha:1.0];
-    valLbl.font = [UIFont monospacedDigitSystemFontOfSize:12.0 weight:UIFontWeightMedium];
-    [parent addSubview:valLbl];
-
-    UISlider *slider = [[UISlider alloc] initWithFrame:CGRectMake(pad, y + 18, w - pad * 2, 28)];
-    slider.minimumValue = minVal;
-    slider.maximumValue = maxVal;
-    slider.minimumTrackTintColor = [UIColor colorWithRed:0.93 green:0.28 blue:0.58 alpha:1.0];
-    slider.maximumTrackTintColor = [UIColor colorWithWhite:1.0 alpha:0.2];
-    [slider addTarget:self action:action forControlEvents:UIControlEventValueChanged];
-    [parent addSubview:slider];
-
-    if (outSlider) *outSlider = slider;
-    if (outLabel) *outLabel = valLbl;
-    return y + 48.0;
 }
 
 - (void)syncUIWithDSP {
@@ -685,19 +635,6 @@
         }
     }
 
-    float pitch = VoiceDSP_GetPitchSemitones();
-    float bright = VoiceDSP_GetBrightnessDb();
-    float lowCut = VoiceDSP_GetLowCutHz();
-
-    self.pitchSlider.value = pitch;
-    self.pitchValueLabel.text = [NSString stringWithFormat:@"%+.1f st", pitch];
-
-    self.brightSlider.value = bright;
-    self.brightValueLabel.text = [NSString stringWithFormat:@"+%.1f dB", bright];
-
-    self.lowCutSlider.value = lowCut;
-    self.lowCutValueLabel.text = [NSString stringWithFormat:@"%.0f Hz", lowCut];
-
     [self refreshBubbleAppearance];
 }
 
@@ -712,21 +649,6 @@
 
 - (void)selectPreset:(UIButton *)sender {
     VoiceDSP_SetPreset((VoicePreset)sender.tag);
-    [self syncUIWithDSP];
-}
-
-- (void)pitchChanged:(UISlider *)slider {
-    VoiceDSP_SetPitchSemitones(slider.value);
-    [self syncUIWithDSP];
-}
-
-- (void)brightChanged:(UISlider *)slider {
-    VoiceDSP_SetBrightnessDb(slider.value);
-    [self syncUIWithDSP];
-}
-
-- (void)lowCutChanged:(UISlider *)slider {
-    VoiceDSP_SetLowCutHz(slider.value);
     [self syncUIWithDSP];
 }
 
