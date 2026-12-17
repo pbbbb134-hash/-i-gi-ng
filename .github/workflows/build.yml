@@ -1,0 +1,27 @@
+name: Build VoiceChanger.dylib (iOS ARM64)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Build VoiceChanger.dylib
+        run: |
+          make clean
+          make
+          file build/VoiceChanger.dylib
+          ls -lh build/VoiceChanger.dylib
+
+      - name: Upload VoiceChanger.dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: VoiceChanger-dylib
+          path: build/VoiceChanger.dylib
+          retention-days: 30
